@@ -1,0 +1,1 @@
+"""Mass regression domain."""
