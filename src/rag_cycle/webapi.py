@@ -11,6 +11,7 @@ from .settings import SPEC
 from .workbench import Workbench
 from .return_register.records import Missing, WriteConflict, export_plan
 from .return_register.service import Register
+from .line_eligibility.archive import ReplayArchive
 
 
 class Preview(BaseModel):
@@ -32,6 +33,11 @@ def work():
 def register():
     location = Path(os.environ.get('APP_STATE', '.state')) / 'receipts.sqlite3'
     return Register(location)
+
+
+def replay_archive():
+    location = Path(os.environ.get('APP_STATE', '.state')) / 'replays.sqlite3'
+    return ReplayArchive(location)
 
 
 def prepared(capacity=None, limit=None):
@@ -65,6 +71,41 @@ def profile():
 @app.get('/api/model/audit')
 def audit():
     return work().audit
+
+
+@app.get('/api/lines')
+def lines():
+    """各洗涤线当前回归备料资格及停用/恢复时间线。"""
+    return {'cutoff': work().cutoff.isoformat(), 'lines': work().line_panel()}
+
+
+@app.get('/api/replay')
+def replay(zone: str | None = None):
+    bench = work()
+    events = bench.replay.zone_events(zone) if zone else bench.replay.events
+    return {'cutoff': bench.cutoff.isoformat(), 'source_hash': bench.source_hash,
+            'zone': zone, 'events': [event.__dict__.copy() for event in events]}
+
+
+@app.post('/api/replay/archive')
+def archive_replay():
+    """把当前证据下的回放结论留档；同证据重跑回读原 run。"""
+    bench = work()
+    run_id, created = replay_archive().save(bench.replay, bench.source_hash)
+    return {'run_id': run_id, 'archived': created}
+
+
+@app.get('/api/replay/runs')
+def replay_runs():
+    return {'items': [run.__dict__.copy() for run in replay_archive().history()]}
+
+
+@app.get('/api/replay/runs/{run_id}')
+def replay_run(run_id: str):
+    try:
+        return replay_archive().get(run_id).__dict__
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 @app.get('/api/tickets/{ticket}')

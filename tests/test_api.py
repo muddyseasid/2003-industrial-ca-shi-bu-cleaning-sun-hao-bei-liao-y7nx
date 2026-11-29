@@ -43,6 +43,35 @@ def test_invalid_capacity_returns_business_error(client):
     assert client.get('/api/plan?capacity=-1').status_code == 422
 
 
+def test_line_panel_and_replay_endpoints(client):
+    panel = client.get('/api/lines').json()['lines']
+    assert {item['zone'] for item in panel}
+    assert all(item['mode'] in ('本线', '借用', '复核') for item in panel)
+    replay = client.get('/api/replay').json()
+    assert replay['events'] and all('short_pack' in event for event in replay['events'])
+    scoped = client.get('/api/replay', params={'zone': panel[0]['zone']}).json()
+    assert all(event['zone'] == panel[0]['zone'] for event in scoped['events'])
+
+
+def test_replay_archive_keeps_runs_queryable(client):
+    first = client.post('/api/replay/archive').json()
+    assert first['archived'] is True
+    # 同证据重跑回读同一 run。
+    again = client.post('/api/replay/archive').json()
+    assert again['archived'] is False and again['run_id'] == first['run_id']
+    detail = client.get('/api/replay/runs/' + first['run_id'])
+    assert detail.status_code == 200 and detail.json()['run_id'] == first['run_id']
+    listing = client.get('/api/replay/runs').json()['items']
+    assert [item['run_id'] for item in listing] == [first['run_id']]
+    assert client.get('/api/replay/runs/missing').status_code == 404
+
+
+def test_preview_rows_carry_line_mode(client):
+    rows = client.get('/api/plan').json()['plan']['rows']
+    assert all(row['line_mode'] in ('本线', '借用', '复核') for row in rows)
+    assert 'line_eligibility' in client.get('/api/plan').json()['plan']
+
+
 def test_hold_does_not_become_receipt(client):
     zero = client.get('/api/plan?capacity=0').json()
     response = client.post('/api/plan/issue',json={'capacity':0,'fingerprint':zero['fingerprint'],'operator':'验收员'})

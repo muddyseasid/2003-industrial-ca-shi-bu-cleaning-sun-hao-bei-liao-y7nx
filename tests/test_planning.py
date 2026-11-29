@@ -25,7 +25,8 @@ def test_novelty_is_held(bench):
 
 def test_reordered_input_keeps_plan(bench):
     plan, _ = bench.preview()
-    reverse = assemble(reversed(bench.split.pending), bench.model, plan['capacity'], plan['limit'], bench.slack)
+    reverse = assemble(reversed(bench.split.pending), bench.model, plan['capacity'], plan['limit'],
+                       bench.slack, eligibility=bench.eligibility)
     assert reverse == plan['rows']
 
 

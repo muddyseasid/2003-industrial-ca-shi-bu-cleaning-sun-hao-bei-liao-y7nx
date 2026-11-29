@@ -3,6 +3,7 @@ from collections import defaultdict
 
 from ..settings import SPEC
 from ..mass_regression.service import predict
+from ..line_eligibility.policy import BORROWED, OWN_LINE, REVIEW
 from .allocation import choose, group
 
 
@@ -18,25 +19,52 @@ class Candidate:
     route: str
     held: str | None
     novelty: str | None
+    line_mode: str = OWN_LINE
+    donor: str | None = None
 
     @property
     def eligible(self):
         return not self.held and self.requested > 0
 
 
-def wanted(row, result, limit, slack):
+def wanted(row, result, limit, slack, line_mode=OWN_LINE, donor=None, held_reason=None):
     from .business import evaluate
     normalized = tuple((value - low) / (high - low)
                        for value, (low, high) in zip(row.readings, SPEC['ranges']))
     score, requested, route, held = evaluate(row, normalized, result.value, limit, slack or 0)
     if result.novelty and not held:
         held = result.novelty
+    if held_reason:
+        held = f'{held}；{held_reason}' if held else held_reason
+        requested = 0
     return Candidate(row.ticket, row.group, row.zone, result.value, row.readings,
-                     round(score, 6), int(requested), route, held, result.novelty)
+                     round(score, 6), int(requested), route, held, result.novelty,
+                     line_mode, donor)
 
 
-def assemble(rows, model, capacity, limit, slack):
-    candidates = [wanted(row, predict(model, row), limit, slack) for row in rows]
+def assemble(rows, model, capacity, limit, slack, eligibility=None):
+    """eligibility: ticket -> (line_mode, donor, donor_model|None)。
+
+    复核线的待处理单转复核、不派出备料；借用线用捐赠线模型出预测；本线与默认
+    情形沿用全局模型。
+    """
+    def resolve(row):
+        if eligibility is None:
+            return OWN_LINE, None, model, None
+        line_mode, donor, donor_model = eligibility.get(row.ticket, (OWN_LINE, None, None))
+        if line_mode == REVIEW:
+            return line_mode, donor, model, '洗涤线回归备料复核，暂不派出整包'
+        if line_mode == BORROWED:
+            if donor_model is None:
+                return REVIEW, donor, model, '借用洗涤线模型不可用，转复核暂不派出整包'
+            return line_mode, donor, donor_model, None
+        return line_mode, donor, model, None
+
+    candidates = []
+    for row in rows:
+        line_mode, donor, active_model, held_reason = resolve(row)
+        result = predict(active_model, row)
+        candidates.append(wanted(row, result, limit, slack, line_mode, donor, held_reason))
     notes = {}
     if SPEC['code'] in {'2007', '2009'}:
         grouped = group(candidates, 'group')
@@ -62,5 +90,6 @@ def assemble(rows, model, capacity, limit, slack):
         reason = row.held or notes.get(row.ticket) or (row.route if qty else ('能力不足或组合约束未满足' if row.requested else '当前无需调度'))
         output.append({'ticket': row.ticket, 'zone': row.zone, 'group': row.group, 'status': status,
                        'prediction': row.value, 'score': row.score, 'requested': row.requested,
-                       'units': qty, 'reason': reason, 'readings': list(row.raw), 'route': row.route})
+                       'units': qty, 'reason': reason, 'readings': list(row.raw), 'route': row.route,
+                       'line_mode': row.line_mode, 'donor': row.donor})
     return output
